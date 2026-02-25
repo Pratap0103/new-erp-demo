@@ -44,6 +44,7 @@ export interface Job {
   metalType: string;
   departments: DepartmentAllocation[];
   stage: JobStage;
+  issuedVia?: "karigar" | "department";
   createdAt: Date;
   updatedAt: Date;
 }
@@ -131,15 +132,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (savedStock) {
         try {
           const parsed = JSON.parse(savedStock);
-          // Ensure new fields exist for backward compatibility
+          // Ensure new fields exist and clamp negatives to 0
           return {
-            stock24K: parsed.stock24K || 0,
-            stock24K_999: parsed.stock24K_999 || 0,
-            stock24K_995: parsed.stock24K_995 || 0,
-            stock22K: parsed.stock22K || 0,
-            stock20K: parsed.stock20K || 0,
-            stock18K: parsed.stock18K || 0,
-            scrapBalance: parsed.scrapBalance || 0,
+            stock24K: Math.max(0, parsed.stock24K || 0),
+            stock24K_999: Math.max(0, parsed.stock24K_999 || 0),
+            stock24K_995: Math.max(0, parsed.stock24K_995 || 0),
+            stock22K: Math.max(0, parsed.stock22K || 0),
+            stock20K: Math.max(0, parsed.stock20K || 0),
+            stock18K: Math.max(0, parsed.stock18K || 0),
+            scrapBalance: Math.max(0, parsed.scrapBalance || 0),
             conversionLoss: parsed.conversionLoss || 0,
           };
         } catch (e) {
@@ -246,7 +247,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const updateStock = (updates: Partial<StockData>) => {
-    setStockData((prev) => ({ ...prev, ...updates }));
+    setStockData((prev) => {
+      const merged = { ...prev, ...updates };
+      // Clamp all stock values to minimum 0 — stock can never go negative
+      return {
+        ...merged,
+        stock24K: Math.max(0, merged.stock24K),
+        stock24K_999: Math.max(0, merged.stock24K_999),
+        stock24K_995: Math.max(0, merged.stock24K_995),
+        stock22K: Math.max(0, merged.stock22K),
+        stock20K: Math.max(0, merged.stock20K),
+        stock18K: Math.max(0, merged.stock18K),
+        scrapBalance: Math.max(0, merged.scrapBalance),
+      };
+    });
   };
 
   const addJob = (job: Job) => {

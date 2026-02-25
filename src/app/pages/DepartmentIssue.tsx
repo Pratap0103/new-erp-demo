@@ -67,7 +67,13 @@ export const DepartmentIssue = () => {
   const [showSuccess, setShowSuccess] = useState(false);
   const [expandedDept, setExpandedDept] = useState<string | null>(null);
   const [showBreakdownView, setShowBreakdownView] = useState(false);
-  const [selectedJobForBreakdown, setSelectedJobForBreakdown] = useState<any>(null);
+  const [selectedJobIdForBreakdown, setSelectedJobIdForBreakdown] = useState<string | null>(null);
+
+  // Always derive the latest live version of the breakdown job from context
+  const liveJobForBreakdown = useMemo(() => {
+    if (!selectedJobIdForBreakdown) return null;
+    return jobs.find(j => j.jobId === selectedJobIdForBreakdown) ?? null;
+  }, [jobs, selectedJobIdForBreakdown]);
 
   // Derive history for the history table
   const allAllocations = useMemo(() => {
@@ -307,22 +313,23 @@ export const DepartmentIssue = () => {
         }
         return dept;
       });
-      updateJob(job.jobId, { departments: updatedDepartments, stage: "Issued" });
+      updateJob(job.jobId, { departments: updatedDepartments, stage: "Issued", issuedVia: "department" });
     }
 
-    setShowSuccess(true);
+    // Reset form immediately so UI is fresh
     setShowModal(false);
-    setTimeout(() => {
-      setShowSuccess(false);
-      setSelectedJobId("");
-      setSelectedDeptAllocationId("");
-      setFormData({
-        goldIssued: "",
-        karigarAssigned: "",
-        meltingType: "22K",
-        authorizedBy: "",
-      });
-    }, 4000);
+    setSelectedJobId("");
+    setSelectedDeptAllocationId("");
+    setSelectedDept("");
+    setFormData({
+      goldIssued: "",
+      karigarAssigned: "",
+      meltingType: "22K",
+      authorizedBy: "",
+    });
+    // Show success banner briefly
+    setShowSuccess(true);
+    setTimeout(() => setShowSuccess(false), 3000);
   };
 
   const formatDate = (date: any) => {
@@ -601,7 +608,7 @@ export const DepartmentIssue = () => {
                           <td className="px-4 py-4 text-right">
                             <button
                               onClick={() => {
-                                setSelectedJobForBreakdown(job);
+                                setSelectedJobIdForBreakdown(job.jobId);
                                 setShowBreakdownView(true);
                               }}
                               className="text-blue-600 text-[12px] font-bold uppercase tracking-widest hover:underline hover:text-blue-700 transition-colors"
@@ -677,7 +684,7 @@ export const DepartmentIssue = () => {
                         </div>
                         <button
                           onClick={() => {
-                            setSelectedJobForBreakdown(job);
+                            setSelectedJobIdForBreakdown(job.jobId);
                             setShowBreakdownView(true);
                           }}
                           className="px-6 py-2.5 bg-blue-600 text-white text-[12px] font-black rounded-xl uppercase tracking-[0.15em] shadow-lg shadow-blue-100 active:scale-95 transition-all outline-none"
@@ -877,7 +884,7 @@ export const DepartmentIssue = () => {
       )}
 
       {/* Job Breakdown View (New Page Interface from Image) */}
-      {showBreakdownView && selectedJobForBreakdown && (
+      {showBreakdownView && liveJobForBreakdown && (
         <div className="absolute inset-0 z-[60] flex flex-col bg-white animate-in fade-in slide-in-from-right duration-300 ring-1 ring-gray-200">
           {/* Top Navigation Bar */}
           <div className="px-4 py-2.5 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between bg-white shrink-0 gap-3">
@@ -896,12 +903,12 @@ export const DepartmentIssue = () => {
               <div className="px-3 py-1.5 bg-orange-50 border border-orange-100 rounded-lg flex items-center gap-3">
                 <div className="flex flex-col">
                   <span className="text-[12px] font-bold text-orange-400 uppercase tracking-widest">ID</span>
-                  <span className="text-[12px] font-bold text-orange-700">{selectedJobForBreakdown.orderNo}</span>
+                  <span className="text-[12px] font-bold text-orange-700">{liveJobForBreakdown.orderNo}</span>
                 </div>
                 <div className="w-px h-5 bg-orange-200" />
                 <div className="flex flex-col">
                   <span className="text-[12px] font-bold text-orange-400 uppercase tracking-widest">Weight</span>
-                  <span className="text-[12px] font-bold text-orange-700">{selectedJobForBreakdown.totalWeight}g</span>
+                  <span className="text-[12px] font-bold text-orange-700">{liveJobForBreakdown.totalWeight}g</span>
                 </div>
               </div>
               <button
@@ -915,15 +922,15 @@ export const DepartmentIssue = () => {
 
           {/* List Content - Compact Cards */}
           <div className="flex-1 overflow-y-auto bg-gray-50/50 p-4 space-y-2 custom-scrollbar">
-            {selectedJobForBreakdown.departments.map((dept: any) => (
+            {liveJobForBreakdown.departments.map((dept: any) => (
               <div
                 key={dept.id}
                 className="bg-white rounded-lg border border-gray-100 shadow-xs hover:shadow-sm transition-all p-3 flex flex-col sm:flex-row sm:items-center gap-4 group"
               >
                 {/* 1. Meta Info */}
                 <div className="flex flex-col w-24 shrink-0 px-2 border-r border-gray-50">
-                  <span className="text-[12px] font-bold text-gray-900 tracking-tight">{formatDate(selectedJobForBreakdown.createdAt)}</span>
-                  <span className="text-[12px] font-bold text-gray-400 uppercase">{formatTime(selectedJobForBreakdown.createdAt)}</span>
+                  <span className="text-[12px] font-bold text-gray-900 tracking-tight">{formatDate(liveJobForBreakdown.createdAt)}</span>
+                  <span className="text-[12px] font-bold text-gray-400 uppercase">{formatTime(liveJobForBreakdown.createdAt)}</span>
                 </div>
 
                 {/* 2. Dept & Metal Pill */}
@@ -932,7 +939,7 @@ export const DepartmentIssue = () => {
                     {dept.dept}
                   </span>
                   <span className="px-2 py-0.5 bg-yellow-50 text-amber-700 text-[12px] font-bold rounded-md border border-yellow-100/50 uppercase">
-                    {selectedJobForBreakdown.metalType}
+                    {liveJobForBreakdown.metalType}
                   </span>
                 </div>
 
@@ -968,11 +975,11 @@ export const DepartmentIssue = () => {
                   {dept.status === 'Pending' ? (
                     <button
                       onClick={() => {
-                        setSelectedJobId(selectedJobForBreakdown.jobId);
+                        setSelectedJobId(liveJobForBreakdown.jobId);
                         handleIssueGoldDirectly({
                           ...dept,
-                          jobId: selectedJobForBreakdown.jobId,
-                          jobMetalType: selectedJobForBreakdown.metalType
+                          jobId: liveJobForBreakdown.jobId,
+                          jobMetalType: liveJobForBreakdown.metalType
                         });
                       }}
                       className="px-4 py-1.5 bg-orange-500 text-white text-[13px] font-bold rounded-md uppercase tracking-widest shadow-sm hover:bg-orange-600 active:scale-95 transition-all w-full text-center"
@@ -993,7 +1000,7 @@ export const DepartmentIssue = () => {
           {/* Ledger Footer Area */}
           <div className="px-4 py-3 bg-white border-t border-gray-100 flex items-center justify-between shrink-0">
             <div className="text-[12px] text-gray-400 font-bold uppercase tracking-widest italic">
-              Job Summary Ledger | Record Count: {selectedJobForBreakdown.departments.length}
+              Job Summary Ledger | Record Count: {liveJobForBreakdown.departments.length}
             </div>
             <button
               onClick={() => setShowBreakdownView(false)}

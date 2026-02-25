@@ -27,6 +27,7 @@ export const DepartmentReturn = () => {
     dustWeight: "",
     metalLoss: "",
   });
+  const [returnCloseStatus, setReturnCloseStatus] = useState<"PartlyReturn" | "CompleteReturn">("PartlyReturn");
   const [recovery, setRecovery] = useState(0);
   const [shortage, setShortage] = useState(0);
   const [showVarianceAlert, setShowVarianceAlert] = useState(false);
@@ -34,10 +35,16 @@ export const DepartmentReturn = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
   const [showReturnModal, setShowReturnModal] = useState(false);
+  const [expandedDeptId, setExpandedDeptId] = useState<string | null>(null);
 
-  // Breakdown view state (same as DepartmentIssue)
+  // Breakdown view state — store only the id, derive live data from context
   const [showBreakdownView, setShowBreakdownView] = useState(false);
-  const [selectedJobForBreakdown, setSelectedJobForBreakdown] = useState<any>(null);
+  const [selectedJobIdForBreakdown, setSelectedJobIdForBreakdown] = useState<string | null>(null);
+
+  const liveJobForBreakdown = useMemo(() => {
+    if (!selectedJobIdForBreakdown) return null;
+    return jobs.find(j => j.jobId === selectedJobIdForBreakdown) ?? null;
+  }, [jobs, selectedJobIdForBreakdown]);
 
   // Helper functions
   const formatDate = (date: Date | string) =>
@@ -100,45 +107,42 @@ export const DepartmentReturn = () => {
   const selectedJob = jobs.find((job) => job.jobId === selectedJobId);
   const selectedDept = selectedJob?.departments.find((dept) => dept.id === selectedDeptAllocationId);
 
-  // Pre-fill form with last attempt when department is selected
-  useEffect(() => {
-    if (selectedDept && selectedDept.returnAttempts && selectedDept.returnAttempts.length > 0) {
-      const lastAttempt = selectedDept.returnAttempts[selectedDept.returnAttempts.length - 1];
-      setFormData({
-        finishedPartsWeight: lastAttempt.finishedPartsWeight,
-        scrapWeight: lastAttempt.scrapWeight,
-        dustWeight: lastAttempt.dustWeight,
-        metalLoss: lastAttempt.metalLoss,
-      });
-    }
-  }, [selectedDeptAllocationId, selectedDept]);
+  // No pre-fill — always start with empty form for new entries
 
-  // Calculate recovery and shortage
+  // Calculate recovery and shortage — cumulative (all past attempts + current form)
   useEffect(() => {
-    if (
-      selectedDept &&
-      (formData.finishedPartsWeight || formData.scrapWeight || formData.dustWeight || formData.metalLoss)
-    ) {
+    if (selectedDept) {
       const finished = parseFloat(formData.finishedPartsWeight) || 0;
       const scrap = parseFloat(formData.scrapWeight) || 0;
       const dust = parseFloat(formData.dustWeight) || 0;
       const metalLoss = parseFloat(formData.metalLoss) || 0;
+      const currentEntryTotal = finished + scrap + dust + metalLoss;
 
-      const totalReturned = finished + scrap + dust + metalLoss;
-      const shortageAmount = (selectedDept.issuedWeight ?? 0) - totalReturned;
-      const recoveryPercent = (totalReturned / (selectedDept.issuedWeight ?? 1)) * 100;
+      // Sum all previous attempts
+      const pastTotal = (selectedDept.returnAttempts || []).reduce((sum: number, a: any) => {
+        return sum + (parseFloat(a.finishedPartsWeight) || 0)
+          + (parseFloat(a.scrapWeight) || 0)
+          + (parseFloat(a.dustWeight) || 0)
+          + (parseFloat(a.metalLoss) || 0);
+      }, 0);
+
+      const cumulativeReturned = pastTotal + currentEntryTotal;
+      const issuedWeight = selectedDept.issuedWeight ?? 1;
+      const shortageAmount = issuedWeight - cumulativeReturned;
+      const recoveryPercent = (cumulativeReturned / issuedWeight) * 100;
 
       setShortage(parseFloat(shortageAmount.toFixed(3)));
       setRecovery(parseFloat(recoveryPercent.toFixed(2)));
-      setShowVarianceAlert(recoveryPercent < 98);
+      setShowVarianceAlert(currentEntryTotal > 0 && recoveryPercent < 98);
     }
   }, [formData, selectedDept]);
 
-  // Open return modal directly for a specific department (used from breakdown view)
+  // Open return modal directly for a specific department
   const handleReturnDirectly = (jobId: string, deptId: string) => {
     setSelectedJobId(jobId);
     setSelectedDeptAllocationId(deptId);
     setFormData({ finishedPartsWeight: "", scrapWeight: "", dustWeight: "", metalLoss: "" });
+    setReturnCloseStatus("PartlyReturn");
     setRecovery(0);
     setShortage(0);
     setShowVarianceAlert(false);
@@ -153,17 +157,27 @@ export const DepartmentReturn = () => {
     e.preventDefault();
     if (!selectedDept || !selectedJob) return;
 
+    // Per-entry recovery (only this form's numbers)
+    const finished = parseFloat(formData.finishedPartsWeight) || 0;
+    const scrap = parseFloat(formData.scrapWeight) || 0;
+    const dust = parseFloat(formData.dustWeight) || 0;
+    const metalLoss = parseFloat(formData.metalLoss) || 0;
+    const entryTotal = finished + scrap + dust + metalLoss;
+    const issuedWeight = selectedDept.issuedWeight ?? 1;
+    const entryRecovery = parseFloat(((entryTotal / issuedWeight) * 100).toFixed(2));
+    const entryShortage = parseFloat((issuedWeight - entryTotal).toFixed(3));
+
     const returnAttempt = {
       attemptDate: new Date(),
       finishedPartsWeight: formData.finishedPartsWeight,
       scrapWeight: formData.scrapWeight,
       dustWeight: formData.dustWeight,
       metalLoss: formData.metalLoss,
-      recovery,
-      shortage,
+      recovery: entryRecovery,
+      shortage: entryShortage,
     };
 
-    const isComplete = shortage <= 0 || recovery >= 100;
+    const isComplete = returnCloseStatus === "CompleteReturn";
 
     const updatedDepartments = selectedJob.departments.map((dept) => {
       if (dept.id === selectedDeptAllocationId) {
@@ -171,7 +185,7 @@ export const DepartmentReturn = () => {
         return {
           ...dept,
           status: isComplete ? ("Completed" as const) : ("Issued" as const),
-          returnedWeight: parseFloat(formData.finishedPartsWeight) || 0,
+          returnedWeight: (dept.returnedWeight || 0) + finished,
           returnAttempts: [...existingAttempts, returnAttempt],
         };
       }
@@ -183,7 +197,6 @@ export const DepartmentReturn = () => {
     );
 
     if (isComplete) {
-      const scrap = parseFloat(formData.scrapWeight) || 0;
       const metalTypeFromIssue = selectedDept.meltingType || selectedJob.metalType;
       const stockUpdates: Partial<typeof stockData> = {};
       if (scrap > 0 && metalTypeFromIssue) {
@@ -203,23 +216,17 @@ export const DepartmentReturn = () => {
       stage: allCompleted ? "Completed" : "Issued",
     });
 
-    // If we're in breakdown view, refresh the selectedJobForBreakdown
-    if (showBreakdownView && selectedJobForBreakdown) {
-      const refreshedJob = { ...selectedJobForBreakdown, departments: updatedDepartments };
-      setSelectedJobForBreakdown(refreshedJob);
-    }
-
+    // Reset immediately so the breakdown view refreshes
     setShowReturnModal(false);
+    setSelectedJobId("");
+    setSelectedDeptAllocationId("");
+    setFormData({ finishedPartsWeight: "", scrapWeight: "", dustWeight: "", metalLoss: "" });
+    setReturnCloseStatus("PartlyReturn");
+    setRecovery(0);
+    setShortage(0);
+    setShowVarianceAlert(false);
     setShowSuccess(true);
-    setTimeout(() => {
-      setShowSuccess(false);
-      setSelectedJobId("");
-      setSelectedDeptAllocationId("");
-      setFormData({ finishedPartsWeight: "", scrapWeight: "", dustWeight: "", metalLoss: "" });
-      setRecovery(0);
-      setShortage(0);
-      setShowVarianceAlert(false);
-    }, 4000);
+    setTimeout(() => setShowSuccess(false), 3000);
   };
 
   return (
@@ -343,19 +350,25 @@ export const DepartmentReturn = () => {
                   </div>
                 </div>
 
-                {/* Calculations Strip */}
+                {/* Calculations Strip — cumulative view */}
                 <div className="grid grid-cols-2 gap-2">
                   <div className={`px-3 py-2 rounded-lg border flex flex-col ${shortage > 0 ? 'bg-red-50/50 border-red-100' : 'bg-gray-50 border-gray-100'}`}>
-                    <span className="text-[12px] font-bold text-gray-400 uppercase">Shortage</span>
+                    <span className="text-[12px] font-bold text-gray-400 uppercase">Shortage (Cumulative)</span>
                     <span className={`text-base font-black ${shortage > 0 ? 'text-red-600' : 'text-gray-900'}`}>
                       {shortage > 0 ? shortage.toFixed(3) : "0.000"}g
                     </span>
+                    {(selectedDept?.returnAttempts?.length ?? 0) > 0 && (
+                      <span className="text-[11px] text-gray-400 mt-0.5">Incl. {selectedDept!.returnAttempts!.length} past entr{selectedDept!.returnAttempts!.length > 1 ? 'ies' : 'y'}</span>
+                    )}
                   </div>
                   <div className={`px-3 py-2 rounded-lg border flex flex-col ${showVarianceAlert ? 'bg-red-50/50 border-red-100' : 'bg-green-50/50 border-green-100'}`}>
-                    <span className="text-[12px] font-bold text-gray-400 uppercase">Recovery %</span>
+                    <span className="text-[12px] font-bold text-gray-400 uppercase">Recovery % (Cumulative)</span>
                     <span className={`text-base font-black ${showVarianceAlert ? 'text-red-600' : 'text-green-700'}`}>
                       {recovery}%
                     </span>
+                    {(selectedDept?.returnAttempts?.length ?? 0) > 0 && (
+                      <span className="text-[11px] text-gray-400 mt-0.5">vs {(selectedDept?.issuedWeight ?? 0).toFixed(2)}g issued</span>
+                    )}
                   </div>
                 </div>
 
@@ -383,6 +396,60 @@ export const DepartmentReturn = () => {
                   ))}
                 </div>
 
+                {/* Return Close Status — dropdown */}
+                <div className="flex flex-col gap-1">
+                  <label className="text-[12px] font-bold text-gray-500 uppercase tracking-widest ml-0.5">Return Type</label>
+                  <select
+                    value={returnCloseStatus}
+                    onChange={e => setReturnCloseStatus(e.target.value as "PartlyReturn" | "CompleteReturn")}
+                    className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-[13px] font-semibold outline-none focus:ring-2 focus:ring-orange-100 focus:border-orange-400 transition-all"
+                  >
+                    <option value="PartlyReturn">Partly Return</option>
+                    <option value="CompleteReturn">Complete Return</option>
+                  </select>
+                  {returnCloseStatus === "PartlyReturn" && (
+                    <p className="text-[11px] text-orange-500 mt-0.5 ml-0.5">Entry saved as partial — department stays open for further returns.</p>
+                  )}
+                  {returnCloseStatus === "CompleteReturn" && (
+                    <p className="text-[11px] text-green-600 mt-0.5 ml-0.5">Department will be marked as fully returned and closed.</p>
+                  )}
+                </div>
+
+                {/* Past Entries for this department — shows per-entry Shortage & Recovery */}
+                {selectedDept && selectedDept.returnAttempts && selectedDept.returnAttempts.length > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[12px] font-bold text-gray-400 uppercase tracking-widest">Past Entries ({selectedDept.returnAttempts.length})</span>
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto custom-scrollbar">
+                      {selectedDept.returnAttempts.map((attempt: any, idx: number) => {
+                        const entryTotal = (parseFloat(attempt.finishedPartsWeight) || 0)
+                          + (parseFloat(attempt.scrapWeight) || 0)
+                          + (parseFloat(attempt.dustWeight) || 0)
+                          + (parseFloat(attempt.metalLoss) || 0);
+                        const iw = selectedDept.issuedWeight ?? 1;
+                        const entryRecovery = attempt.recovery ?? parseFloat(((entryTotal / iw) * 100).toFixed(2));
+                        const entryShortage = attempt.shortage ?? parseFloat((iw - entryTotal).toFixed(3));
+                        return (
+                          <div key={idx} className="p-2 bg-gray-50 rounded-lg border border-gray-100 space-y-1">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] font-bold text-gray-400 uppercase">#{idx + 1}</span>
+                              <div className="flex gap-2">
+                                <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${entryShortage > 0 ? 'bg-red-50 text-red-600' : 'bg-green-50 text-green-600'}`}>Shortage: {entryShortage > 0 ? entryShortage.toFixed(3) : '0.000'}g</span>
+                                <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${entryRecovery < 98 ? 'bg-red-50 text-red-600' : 'bg-green-50 text-green-600'}`}>Recovery: {entryRecovery}%</span>
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-2 gap-x-4 gap-y-0.5">
+                              <span className="text-[11px] text-gray-500">Finished: <span className="text-gray-700">{attempt.finishedPartsWeight}g</span></span>
+                              <span className="text-[11px] text-gray-500">Scrap: <span className="text-gray-700">{attempt.scrapWeight || "0"}g</span></span>
+                              <span className="text-[11px] text-gray-500">Dust: <span className="text-gray-700">{attempt.dustWeight || "0"}g</span></span>
+                              <span className="text-[11px] text-gray-500">Loss: <span className="text-gray-700">{attempt.metalLoss || "0"}g</span></span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {/* Footer Buttons */}
                 <div className="pt-3 border-t border-gray-100 flex items-center justify-end gap-2 shrink-0">
                   <button
@@ -398,7 +465,7 @@ export const DepartmentReturn = () => {
                     className="px-5 py-1.5 bg-orange-500 text-white rounded-lg font-bold text-[13px] uppercase shadow-sm hover:bg-orange-600 active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50"
                   >
                     <CheckCircle className="w-3 h-3" />
-                    Save Receipt
+                    Save Entry
                   </button>
                 </div>
               </form>
@@ -529,7 +596,7 @@ export const DepartmentReturn = () => {
                           <td className="px-4 py-3 text-right">
                             <button
                               onClick={() => {
-                                setSelectedJobForBreakdown(job);
+                                setSelectedJobIdForBreakdown(job.jobId);
                                 setShowBreakdownView(true);
                               }}
                               className="text-blue-600 text-[13px] font-bold uppercase tracking-widest hover:underline px-1"
@@ -601,7 +668,7 @@ export const DepartmentReturn = () => {
                         </div>
                         <button
                           onClick={() => {
-                            setSelectedJobForBreakdown(job);
+                            setSelectedJobIdForBreakdown(job.jobId);
                             setShowBreakdownView(true);
                           }}
                           className="px-6 py-2.5 bg-orange-500 text-white text-[12px] font-black rounded-xl uppercase tracking-[0.15em] shadow-lg shadow-orange-100 active:scale-95 transition-all outline-none"
@@ -618,8 +685,8 @@ export const DepartmentReturn = () => {
         </div>
       </div>
 
-      {/* Job Breakdown View — slides in just like DepartmentIssue */}
-      {showBreakdownView && selectedJobForBreakdown && (
+      {/* Job Breakdown View */}
+      {showBreakdownView && liveJobForBreakdown && (
         <div className="absolute inset-0 z-[60] flex flex-col bg-white animate-in fade-in slide-in-from-right duration-300 ring-1 ring-gray-200">
           {/* Top Bar */}
           <div className="px-4 py-2.5 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between bg-white shrink-0 gap-3">
@@ -632,19 +699,19 @@ export const DepartmentReturn = () => {
               </button>
               <div>
                 <h2 className="text-base font-black text-gray-900 uppercase">Return Ledger</h2>
-                <p className="text-[12px] font-bold text-gray-400 uppercase tracking-widest">Select a department to process return</p>
+                <p className="text-[12px] text-gray-400 uppercase tracking-widest">Select a department to process return</p>
               </div>
             </div>
             <div className="flex items-center gap-3">
               <div className="px-3 py-1.5 bg-orange-50 border border-orange-100 rounded-lg flex items-center gap-3">
                 <div className="flex flex-col">
                   <span className="text-[12px] font-bold text-orange-400 uppercase tracking-widest">Order</span>
-                  <span className="text-[12px] font-bold text-orange-700">{selectedJobForBreakdown.orderNo}</span>
+                  <span className="text-[12px] text-orange-700">{liveJobForBreakdown.orderNo}</span>
                 </div>
                 <div className="w-px h-5 bg-orange-200" />
                 <div className="flex flex-col">
                   <span className="text-[12px] font-bold text-orange-400 uppercase tracking-widest">Weight</span>
-                  <span className="text-[12px] font-bold text-orange-700">{selectedJobForBreakdown.totalWeight}g</span>
+                  <span className="text-[12px] text-orange-700">{liveJobForBreakdown.totalWeight}g</span>
                 </div>
               </div>
               <button
@@ -658,103 +725,128 @@ export const DepartmentReturn = () => {
 
           {/* Department Cards */}
           <div className="flex-1 overflow-y-auto bg-gray-50/50 p-4 space-y-2 custom-scrollbar">
-            {selectedJobForBreakdown.departments
+            {liveJobForBreakdown.departments
               .filter((dept: any) => dept.status === "Issued" || dept.status === "Completed")
               .map((dept: any) => {
-                // Find latest job data for this dept to keep it fresh after submission
-                const liveJob = jobs.find((j) => j.jobId === selectedJobForBreakdown.jobId);
-                const liveDept = liveJob?.departments.find((d) => d.id === dept.id) || dept;
+                const liveDept = dept;
 
                 return (
-                  <div
-                    key={dept.id}
-                    className="bg-white rounded-lg border border-gray-100 shadow-xs hover:shadow-sm transition-all p-3 flex flex-col sm:flex-row sm:items-center gap-4 group"
-                  >
-                    {/* Timestamp */}
-                    <div className="flex flex-col w-24 shrink-0 px-2 border-r border-gray-50">
-                      <span className="text-[12px] font-bold text-gray-900 tracking-tight">{formatDate(selectedJobForBreakdown.createdAt)}</span>
-                      <span className="text-[12px] font-bold text-gray-400 uppercase">{formatTime(selectedJobForBreakdown.createdAt)}</span>
-                    </div>
-
-                    {/* Dept & Metal Pill */}
-                    <div className="flex items-center gap-2 w-44">
-                      <span className="px-2 py-0.5 bg-blue-50 text-blue-600 text-[13px] font-bold rounded-md uppercase border border-blue-100/50">
-                        {liveDept.dept}
-                      </span>
-                      <span className="px-2 py-0.5 bg-yellow-50 text-amber-700 text-[12px] font-bold rounded-md border border-yellow-100/50 uppercase">
-                        {selectedJobForBreakdown.metalType}
-                      </span>
-                    </div>
-
-                    {/* Weight */}
-                    <div className="flex-1 flex flex-col items-center">
-                      <span className="text-base font-black text-blue-600">
-                        {(liveDept.issuedWeight || 0).toFixed(2)}<span className="text-[12px] ml-0.5">g</span>
-                      </span>
-                      <span className="text-[12px] font-bold text-gray-300 uppercase tracking-widest leading-none">Issued Weight</span>
-                    </div>
-
-                    {/* Karigar */}
-                    <div className="flex-1">
-                      {liveDept.karigarAssigned ? (
-                        <div className="flex items-center gap-2">
-                          <div className="w-6 h-6 bg-gray-50 rounded-md flex items-center justify-center">
-                            <User className="w-3 h-3 text-gray-400" />
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-[13px] font-bold text-gray-700 truncate">{liveDept.karigarAssigned}</p>
-                            <p className="text-[12px] font-bold text-gray-400 uppercase">Verified</p>
-                          </div>
-                        </div>
-                      ) : (
-                        <span className="text-[12px] italic font-bold text-gray-300 uppercase tracking-widest">No karigar</span>
-                      )}
-                    </div>
-
-                    {/* Return Attempts badge */}
-                    {liveDept.returnAttempts && liveDept.returnAttempts.length > 0 && (
-                      <div className="flex items-center gap-1 px-2 py-0.5 bg-purple-50 border border-purple-100 rounded-md">
-                        <History className="w-2.5 h-2.5 text-purple-500" />
-                        <span className="text-[12px] font-bold text-purple-600 uppercase">{liveDept.returnAttempts.length} Attempt{liveDept.returnAttempts.length > 1 ? "s" : ""}</span>
+                  <div key={dept.id} className="flex flex-col gap-1">
+                    {/* Main dept card row */}
+                    <div className="bg-white rounded-lg border border-gray-100 shadow-xs hover:shadow-sm transition-all p-3 flex flex-col sm:flex-row sm:items-center gap-4">
+                      {/* Timestamp */}
+                      <div className="flex flex-col w-24 shrink-0 px-2 border-r border-gray-50">
+                        <span className="text-[12px] text-gray-900">{formatDate(liveJobForBreakdown.createdAt)}</span>
+                        <span className="text-[12px] text-gray-400 uppercase">{formatTime(liveJobForBreakdown.createdAt)}</span>
                       </div>
-                    )}
 
-                    {/* Action Button */}
-                    <div className="sm:w-36 shrink-0 flex justify-end">
-                      {liveDept.status === "Completed" ? (
-                        <div className="flex items-center gap-1.5 px-3 py-1 bg-green-50 text-green-600 text-[12px] font-bold rounded-md border border-green-100 uppercase tracking-widest w-full justify-center">
-                          <CheckCircle className="w-3 h-3" />
-                          Returned
-                        </div>
-                      ) : (
+                      {/* Dept & Metal Pill */}
+                      <div className="flex items-center gap-2 w-44">
+                        <span className="px-2 py-0.5 bg-blue-50 text-blue-600 text-[13px] rounded-md uppercase border border-blue-100/50">
+                          {liveDept.dept}
+                        </span>
+                        <span className="px-2 py-0.5 bg-yellow-50 text-amber-700 text-[12px] rounded-md border border-yellow-100/50 uppercase">
+                          {liveJobForBreakdown.metalType}
+                        </span>
+                      </div>
+
+                      {/* Weight */}
+                      <div className="flex-1 flex flex-col items-center">
+                        <span className="text-base font-black text-blue-600">
+                          {(liveDept.issuedWeight || 0).toFixed(2)}<span className="text-[12px] ml-0.5">g</span>
+                        </span>
+                        <span className="text-[12px] text-gray-300 uppercase tracking-widest leading-none">Issued Weight</span>
+                      </div>
+
+                      {/* Karigar */}
+                      <div className="flex-1">
+                        {liveDept.karigarAssigned ? (
+                          <div className="flex items-center gap-2">
+                            <div className="w-6 h-6 bg-gray-50 rounded-md flex items-center justify-center">
+                              <User className="w-3 h-3 text-gray-400" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-[13px] text-gray-700 truncate">{liveDept.karigarAssigned}</p>
+                              <p className="text-[12px] text-gray-400 uppercase">Verified</p>
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-[12px] italic text-gray-300 uppercase tracking-widest">No karigar</span>
+                        )}
+                      </div>
+
+                      {/* Return Entries badge (clickable toggle) */}
+                      {liveDept.returnAttempts && liveDept.returnAttempts.length > 0 && (
                         <button
-                          onClick={() => handleReturnDirectly(selectedJobForBreakdown.jobId, liveDept.id)}
-                          className="px-4 py-1.5 bg-orange-500 text-white text-[13px] font-bold rounded-md uppercase tracking-widest shadow-sm hover:bg-orange-600 active:scale-95 transition-all w-full text-center"
+                          onClick={() => setExpandedDeptId(expandedDeptId === liveDept.id ? null : liveDept.id)}
+                          className="flex items-center gap-1 px-2 py-0.5 bg-purple-50 border border-purple-100 rounded-md hover:bg-purple-100 transition-colors"
                         >
-                          Return Gold
+                          <History className="w-2.5 h-2.5 text-purple-500" />
+                          <span className="text-[12px] text-purple-600 uppercase">
+                            {liveDept.returnAttempts.length} Entr{liveDept.returnAttempts.length > 1 ? "ies" : "y"}
+                          </span>
                         </button>
                       )}
+
+                      {/* Action Button */}
+                      <div className="sm:w-36 shrink-0 flex justify-end">
+                        {liveDept.status === "Completed" ? (
+                          <div className="flex items-center gap-1.5 px-3 py-1 bg-green-50 text-green-600 text-[12px] rounded-md border border-green-100 uppercase tracking-widest w-full justify-center">
+                            <CheckCircle className="w-3 h-3" />
+                            Returned
+                          </div>
+                        ) : (
+                          <button
+                            onClick={() => handleReturnDirectly(liveJobForBreakdown.jobId, liveDept.id)}
+                            className="px-4 py-1.5 bg-orange-500 text-white text-[13px] rounded-md uppercase tracking-widest shadow-sm hover:bg-orange-600 active:scale-95 transition-all w-full text-center"
+                          >
+                            Return Gold
+                          </button>
+                        )}
+                      </div>
                     </div>
+
+                    {/* Expanded Entry Records */}
+                    {expandedDeptId === liveDept.id && liveDept.returnAttempts && liveDept.returnAttempts.length > 0 && (
+                      <div className="ml-2 mr-2 rounded-lg border border-purple-100 bg-purple-50/40 overflow-hidden">
+                        <div className="px-3 py-1.5 border-b border-purple-100 flex items-center gap-2">
+                          <History className="w-3 h-3 text-purple-400" />
+                          <span className="text-[11px] text-purple-500 uppercase tracking-wider">Return Entries — {liveDept.dept} Dept</span>
+                        </div>
+                        <div className="divide-y divide-purple-100/60">
+                          {liveDept.returnAttempts.map((attempt: any, idx: number) => (
+                            <div key={idx} className="px-3 py-2 flex flex-wrap gap-x-5 gap-y-0.5 items-center">
+                              <span className="text-[11px] text-purple-400 w-5">#{idx + 1}</span>
+                              <span className="text-[11px] text-gray-500">Finished: <span className="text-gray-700">{attempt.finishedPartsWeight}g</span></span>
+                              <span className="text-[11px] text-gray-500">Scrap: <span className="text-gray-700">{attempt.scrapWeight || "0"}g</span></span>
+                              <span className="text-[11px] text-gray-500">Dust: <span className="text-gray-700">{attempt.dustWeight || "0"}g</span></span>
+                              <span className="text-[11px] text-gray-500">Loss: <span className="text-gray-700">{attempt.metalLoss || "0"}g</span></span>
+                              <span className="text-[11px] text-green-600 ml-auto">{attempt.recovery}% recovery</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}
 
-            {selectedJobForBreakdown.departments.filter((d: any) => d.status === "Issued" || d.status === "Completed").length === 0 && (
+            {liveJobForBreakdown.departments.filter((d: any) => d.status === "Issued" || d.status === "Completed").length === 0 && (
               <div className="flex flex-col items-center justify-center py-20 gap-3 text-gray-300">
                 <Clock className="w-12 h-12" />
-                <p className="text-base font-bold">No issued departments found for this job.</p>
+                <p className="text-base">No issued departments found for this job.</p>
               </div>
             )}
           </div>
 
           {/* Footer */}
           <div className="px-4 py-3 bg-white border-t border-gray-100 flex items-center justify-between shrink-0">
-            <div className="text-[12px] text-gray-400 font-bold uppercase tracking-widest italic">
-              Return Ledger | {selectedJobForBreakdown.departments.filter((d: any) => d.status !== "Pending").length} dept(s) in process
+            <div className="text-[12px] text-gray-400 uppercase tracking-widest italic">
+              Return Ledger | {liveJobForBreakdown.departments.filter((d: any) => d.status !== "Pending").length} dept(s) in process
             </div>
             <button
               onClick={() => setShowBreakdownView(false)}
-              className="px-6 py-1.5 bg-gray-900 text-white rounded-md text-[12px] font-bold uppercase tracking-widest shadow-sm hover:bg-gray-800 transition-all active:scale-95"
+              className="px-6 py-1.5 bg-gray-900 text-white rounded-md text-[12px] uppercase tracking-widest shadow-sm hover:bg-gray-800 transition-all active:scale-95"
             >
               Exit Review
             </button>

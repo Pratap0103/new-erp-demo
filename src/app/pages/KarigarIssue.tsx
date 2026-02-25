@@ -19,7 +19,7 @@ const authorizedPersonList = [
 const departments = ["Die", "Chain", "Taar", "KDM"];
 
 export const KarigarIssue = () => {
-  const { updateStock, stockData, user, jobs, updateJob } = useApp();
+  const { updateStock, stockData, user, jobs, addJob, updateJob } = useApp();
   const [showSuccess, setShowSuccess] = useState(false);
   const [showSlip, setShowSlip] = useState(false);
   const [showIssueModal, setShowIssueModal] = useState(false);
@@ -65,7 +65,8 @@ export const KarigarIssue = () => {
       const match = !q || job.orderNo.toLowerCase().includes(q) ||
         job.jobId.toLowerCase().includes(q) ||
         job.departments.some(d => d.karigarAssigned?.toLowerCase().includes(q));
-      return job.stage === "Issued" && match;
+      // Only show jobs issued via the Karigar Issue form
+      return job.issuedVia === "karigar" && job.stage === "Issued" && match;
     });
   }, [jobs, searchQuery]);
 
@@ -124,7 +125,19 @@ export const KarigarIssue = () => {
       .map(dept => {
         const weight = parseFloat(departmentWeights[dept as keyof typeof departmentWeights]);
         totalIssuedWeight += weight;
-        return { dept, issuedWeight: weight, expectedReturn: (weight * 0.98).toFixed(3), scrapExpected: (weight * 0.02).toFixed(3) };
+        return {
+          id: `${jobId}-${dept}-${Date.now()}`,
+          dept,
+          plannedWeight: weight.toFixed(3),
+          allowedWastage: "2",
+          issuedWeight: weight,
+          status: "Issued" as const,
+          karigarAssigned: karigarName,
+          meltingType,
+          expectedReturn: (weight * 0.98).toFixed(3),
+          scrapExpected: (weight * 0.02).toFixed(3),
+          authorizedBy: authorizedPerson || user?.username || "Admin",
+        };
       });
 
     // Try to update the matching job if it exists in context
@@ -137,20 +150,40 @@ export const KarigarIssue = () => {
         }
         return deptAlloc;
       });
-      updateJob(originalJob.jobId, { departments: updatedDepartments, stage: "Issued", updatedAt: new Date() });
+      updateJob(originalJob.jobId, { departments: updatedDepartments, stage: "Issued", issuedVia: "karigar", updatedAt: new Date() });
       totalIssuedWeight = parseFloat(metalWeight) || 0;
       updatedDepartments.forEach(d => { if (d.issuedWeight) totalIssuedWeight += d.issuedWeight; });
+    } else {
+      // New standalone karigar issue — add as a new job entry tagged with issuedVia
+      const newJobId = `KI-${Date.now()}`;
+      addJob({
+        jobId: newJobId,
+        orderNo: jobId,
+        designCode: "",
+        customer: "",
+        totalWeight: totalIssuedWeight.toFixed(3),
+        metalType: meltingType,
+        departments: issuedDepts,
+        stage: "Issued",
+        issuedVia: "karigar",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
     }
 
+    // Only deduct Direct Metal (g) from the alloy conversion stock.
+    // Department-wise weights (Die, Chain, Taar, KDM) are NOT deducted here
+    // because they are allocated from existing job stock, not the alloy conversion pool.
+    const directMetal = parseFloat(metalWeight) || 0;
     const stockMap: Record<string, keyof typeof stockData> = {
       "24K_999": "stock24K_999", "24K_995": "stock24K_995",
       "22K": "stock22K", "20K": "stock20K", "18K": "stock18K",
     };
     const stockUpdates: Partial<typeof stockData> = {};
-    if (meltingType && stockMap[meltingType]) {
-      (stockUpdates as any)[stockMap[meltingType]] = (stockData as any)[stockMap[meltingType]] - totalIssuedWeight;
+    if (directMetal > 0 && meltingType && stockMap[meltingType]) {
+      (stockUpdates as any)[stockMap[meltingType]] = (stockData as any)[stockMap[meltingType]] - directMetal;
+      updateStock(stockUpdates);
     }
-    updateStock(stockUpdates);
 
     setSavedJobData({
       jobId, orderNo: jobId,
@@ -165,6 +198,7 @@ export const KarigarIssue = () => {
     setShowSuccess(true);
     setShowSlip(true);
     setShowIssueModal(false);
+    resetForm();
     setTimeout(() => setShowSuccess(false), 4000);
   };
 
