@@ -56,7 +56,7 @@ export const DepartmentIssue = () => {
   const [search, setSearch] = useState("");
   const [filterDept, setFilterDept] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
-
+  const [activeTab, setActiveTab] = useState<"Pending" | "History">("Pending");
   const [formData, setFormData] = useState({
     goldIssued: "",
     karigarAssigned: "",
@@ -66,14 +66,6 @@ export const DepartmentIssue = () => {
 
   const [showSuccess, setShowSuccess] = useState(false);
   const [expandedDept, setExpandedDept] = useState<string | null>(null);
-  const [showBreakdownView, setShowBreakdownView] = useState(false);
-  const [selectedJobIdForBreakdown, setSelectedJobIdForBreakdown] = useState<string | null>(null);
-
-  // Always derive the latest live version of the breakdown job from context
-  const liveJobForBreakdown = useMemo(() => {
-    if (!selectedJobIdForBreakdown) return null;
-    return jobs.find(j => j.jobId === selectedJobIdForBreakdown) ?? null;
-  }, [jobs, selectedJobIdForBreakdown]);
 
   // Derive history for the history table
   const allAllocations = useMemo(() => {
@@ -91,25 +83,39 @@ export const DepartmentIssue = () => {
 
   const filteredGroupedJobs = useMemo(() => {
     return jobs.filter(job => {
-      const q = search.toLowerCase();
-      const matchSearch = !q || job.orderNo.toLowerCase().includes(q) || job.jobId.toLowerCase().includes(q) || (job.customer && job.customer.toLowerCase().includes(q));
-      const matchDept = !filterDept || job.departments.some(d => d.dept === filterDept);
-
-      let matchStatus = true;
-      if (filterStatus) {
-        if (filterStatus === "Pending") matchStatus = job.departments.some(d => d.status === "Pending");
-        else if (filterStatus === "Issued") matchStatus = job.departments.some(d => d.status === "Issued");
-        else if (filterStatus === "Returned") matchStatus = job.departments.some(d => d.status === "Returned");
+      // 1. Tab Filter (Primary)
+      if (activeTab === "Pending") {
+        // Show if any department is not yet fully issued (has remaining balance)
+        if (!job.departments.some(d => (d.issuedWeight || 0) < (parseFloat(d.plannedWeight) - 0.001))) return false;
+      } else if (activeTab === "History") {
+        // Show if any department has some history (gold already issued)
+        if (!job.departments.some(d => (d.issuedWeight || 0) > 0)) return false;
       }
 
-      return matchSearch && matchDept && matchStatus;
-    }).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }, [jobs, search, filterDept, filterStatus]);
+      // 2. Search Filter
+      const q = search.toLowerCase();
+      const matchSearch = !q || job.orderNo.toLowerCase().includes(q) || job.jobId.toLowerCase().includes(q) || (job.customer && job.customer.toLowerCase().includes(q));
+      if (!matchSearch) return false;
 
-  // Get all jobs that have departments with "Pending" status for selection in the form
+      // 3. Dept Filter
+      const matchDept = !filterDept || job.departments.some(d => d.dept === filterDept);
+      if (!matchDept) return false;
+
+      // 4. Status Filter (Secondary)
+      if (filterStatus) {
+        if (filterStatus === "Pending" && !job.departments.some(d => (d.issuedWeight || 0) < (parseFloat(d.plannedWeight) - 0.001))) return false;
+        else if (filterStatus === "Issued" && !job.departments.some(d => (d.issuedWeight || 0) > 0)) return false;
+        else if (filterStatus === "Returned" && !job.departments.some(d => d.status === "Returned")) return false;
+      }
+
+      return true;
+    }).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }, [jobs, search, filterDept, filterStatus, activeTab]);
+
+  // Get all jobs that have departments that are not yet fully issued (cumulative issued < planned)
   const availableJobs = useMemo(() => {
     return jobs.filter((job) =>
-      job.departments.some((dept) => dept.status === "Pending"),
+      job.departments.some((dept) => (dept.issuedWeight || 0) < parseFloat(dept.plannedWeight)),
     );
   }, [jobs]);
 
@@ -119,7 +125,7 @@ export const DepartmentIssue = () => {
       job.departments.some(
         (dept) =>
           dept.dept === selectedDept &&
-          dept.status === "Pending",
+          (dept.issuedWeight || 0) < parseFloat(dept.plannedWeight),
       ),
     );
   }, [availableJobs, selectedDept]);
@@ -236,10 +242,9 @@ export const DepartmentIssue = () => {
     if (job) {
       const dept = job.departments.find((d) => d.id === deptId);
       if (dept) {
-        const allocatedWeight = parseFloat(dept.plannedWeight);
         setFormData({
           ...formData,
-          goldIssued: allocatedWeight.toFixed(2),
+          goldIssued: "", // User must enter manually
           meltingType: job.metalType || "22K"
         });
       }
@@ -251,10 +256,8 @@ export const DepartmentIssue = () => {
     setSelectedDept(item.dept);
     setSelectedDeptAllocationId(item.id);
 
-    const allocatedWeight = parseFloat(item.plannedWeight);
-
     setFormData({
-      goldIssued: allocatedWeight.toFixed(2),
+      goldIssued: "", // User must enter manually
       karigarAssigned: "",
       meltingType: item.jobMetalType || "22K",
       authorizedBy: "",
@@ -268,7 +271,9 @@ export const DepartmentIssue = () => {
   ) => {
     const { name, value } = e.target;
     if (name === "goldIssued") {
-      const enteredWeight = parseFloat(value);
+      const enteredWeight = parseFloat(value) || 0;
+      
+      // Stock check
       let availableStock = 0;
       if (formData.meltingType === "24K") availableStock = stockData.stock24K;
       else if (formData.meltingType === "22K") availableStock = stockData.stock22K;
@@ -278,6 +283,17 @@ export const DepartmentIssue = () => {
       if (enteredWeight > availableStock) {
         alert(`Insufficient ${formData.meltingType} stock! Available: ${availableStock}g`);
         return;
+      }
+
+      // Remaining weight check
+      const job = jobs.find(j => j.jobId === selectedJobId);
+      const dept = job?.departments.find(d => d.id === selectedDeptAllocationId);
+      if (dept) {
+        const remaining = parseFloat(dept.plannedWeight || '0') - (dept.issuedWeight || 0);
+        if (enteredWeight > remaining + 0.001) {
+          alert(`Issue weight (${enteredWeight}g) exceeds the remaining planned weight (${remaining.toFixed(2)}g)!`);
+          return;
+        }
       }
     }
     setFormData({ ...formData, [name]: value });
@@ -302,10 +318,22 @@ export const DepartmentIssue = () => {
     if (job) {
       const updatedDepartments = job.departments.map((dept) => {
         if (dept.id === selectedDeptAllocationId) {
+          const newIssuedWeight = (dept.issuedWeight || 0) + issuedWeight;
+          const newRecord = {
+            id: Date.now().toString(),
+            issueDate: new Date(),
+            issuedWeight: issuedWeight,
+            karigarAssigned: formData.karigarAssigned,
+            authorizedBy: formData.authorizedBy,
+            meltingType: formData.meltingType
+          };
+          
           return {
             ...dept,
             status: "Issued" as const,
-            issuedWeight: parseFloat(formData.goldIssued),
+            issuedWeight: newIssuedWeight,
+            issueHistory: [...(dept.issueHistory || []), newRecord],
+            // For back-compat and single-view apps, keep current fields updated with latest
             karigarAssigned: formData.karigarAssigned,
             meltingType: formData.meltingType,
             authorizedBy: formData.authorizedBy,
@@ -341,7 +369,7 @@ export const DepartmentIssue = () => {
   };
 
   return (
-    <div className={`flex flex-col gap-4 h-[calc(100vh-57px-28px-2rem)] md:h-[calc(100vh-57px-28px-3rem)] relative ${showBreakdownView ? 'overflow-hidden' : ''}`}>
+    <div className="flex flex-col gap-4 h-[calc(100vh-57px-28px-2rem)] md:h-[calc(100vh-57px-28px-3rem)] relative">
 
       {/* Success Modal */}
       {showSuccess && (
@@ -483,10 +511,29 @@ export const DepartmentIssue = () => {
         {/* 2. History Section - Mobile Friendly */}
         <div className="space-y-3 px-1">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <History className="w-4 h-4 text-orange-600" />
-              <h3 className="font-bold text-gray-900 text-[13px] uppercase tracking-tight">Issuance Record Ledger</h3>
+            <div className="flex items-center gap-6">
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-orange-600" />
+                <h3 className="font-bold text-gray-900 text-[13px] uppercase tracking-tight">Issuance Record Ledger</h3>
+              </div>
+              
+              {/* Tabs Section */}
+              <div className="flex bg-gray-100 p-0.5 rounded-lg border border-gray-200">
+                <button
+                  onClick={() => setActiveTab("Pending")}
+                  className={`px-4 py-1.5 text-[11px] font-black uppercase tracking-widest rounded-md transition-all ${activeTab === "Pending" ? 'bg-white text-orange-600 shadow-sm border border-gray-100' : 'text-gray-400 hover:text-gray-600'}`}
+                >
+                  Pending
+                </button>
+                <button
+                  onClick={() => setActiveTab("History")}
+                  className={`px-4 py-1.5 text-[11px] font-black uppercase tracking-widest rounded-md transition-all ${activeTab === "History" ? 'bg-white text-orange-600 shadow-sm border border-gray-100' : 'text-gray-400 hover:text-gray-600'}`}
+                >
+                  History
+                </button>
+              </div>
             </div>
+
             <div className="flex items-center gap-2">
               <div className="relative group shrink-0">
                 <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3 h-3 text-gray-400" />
@@ -522,7 +569,7 @@ export const DepartmentIssue = () => {
                   <col className="w-20" /> {/* Metal */}
                   <col className="w-24" /> {/* Weight */}
                   <col className="w-32" /> {/* Progress */}
-                  <col className="w-24" /> {/* Actions */}
+                  <col className="w-48" /> {/* Actions */}
                 </colgroup>
                 <thead className="sticky top-0 z-10 bg-gray-50 border-b border-gray-200">
                   <tr>
@@ -564,8 +611,19 @@ export const DepartmentIssue = () => {
                               <div className="flex items-center gap-1.5">
                                 <Briefcase className="w-2.5 h-2.5 text-orange-500" />
                                 <span className="text-[13px] text-gray-900">{job.orderNo}</span>
+                                {job.category && (
+                                  <span className="ml-1.5 px-1.5 py-0.5 bg-gray-100 text-gray-500 text-[10px] font-bold rounded-md border border-gray-200 uppercase tracking-tighter">{job.category}</span>
+                                )}
                               </div>
-                              <span className="text-[13px] font-mono text-gray-400 uppercase tracking-tighter truncate w-32 ml-4 group-hover:text-gray-600 transition-colors">{job.jobId}</span>
+                              <div className="flex flex-col ml-4">
+                                <span className="text-[12px] font-mono text-gray-400 uppercase tracking-tighter truncate w-32 group-hover:text-gray-600 transition-colors">{job.jobId}</span>
+                                {job.karigarName && (
+                                  <div className="flex items-center gap-1 mt-0.5">
+                                    <User className="w-2.5 h-2.5 text-gray-300" />
+                                    <span className="text-[11px] font-bold text-gray-500 italic">{job.karigarName}</span>
+                                  </div>
+                                )}
+                              </div>
                             </div>
                           </td>
                           <td className="px-4 py-4 text-center">
@@ -605,16 +663,24 @@ export const DepartmentIssue = () => {
                               </span>
                             </div>
                           </td>
-                          <td className="px-4 py-4 text-right">
-                            <button
-                              onClick={() => {
-                                setSelectedJobIdForBreakdown(job.jobId);
-                                setShowBreakdownView(true);
-                              }}
-                              className="text-blue-600 text-[12px] font-bold uppercase tracking-widest hover:underline hover:text-blue-700 transition-colors"
-                            >
-                              Manage
-                            </button>
+                          <td className="px-4 py-4">
+                            <div className="flex flex-col gap-1.5 items-end">
+                              <div className="flex flex-wrap gap-1 justify-end">
+                                {job.departments.map((dept) => {
+                                  const isPending = (dept.issuedWeight || 0) < parseFloat(dept.plannedWeight);
+                                  if (!isPending) return null;
+                                  return (
+                                    <button
+                                      key={dept.id}
+                                      onClick={() => handleIssueGoldDirectly({ ...dept, jobId: job.jobId, jobMetalType: job.metalType })}
+                                      className="px-2 py-1 bg-orange-500 hover:bg-orange-600 text-white text-[10px] font-bold rounded uppercase tracking-wider shadow-sm transition-colors whitespace-nowrap"
+                                    >
+                                      Issue {dept.dept}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -669,29 +735,23 @@ export const DepartmentIssue = () => {
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between gap-6 pt-2">
-                        <div className="flex-1">
-                          <div className="flex justify-between items-center mb-2">
-                            <span className="text-[13px] font-black text-gray-400 uppercase tracking-widest">Issuance</span>
-                            <span className="text-[13px] font-black text-blue-600">{issuedCount}/{totalCount} Depts</span>
-                          </div>
-                          <div className="w-full h-2 bg-gray-100 rounded-full overflow-hidden border border-gray-50 shadow-inner">
-                            <div
-                              className={`h-full transition-all duration-700 ${isFullyIssued ? "bg-green-500" : "bg-blue-600"}`}
-                              style={{ width: `${(issuedCount / totalCount) * 100}%` }}
-                            />
-                          </div>
-                        </div>
-                        <button
-                          onClick={() => {
-                            setSelectedJobIdForBreakdown(job.jobId);
-                            setShowBreakdownView(true);
-                          }}
-                          className="px-6 py-2.5 bg-blue-600 text-white text-[12px] font-black rounded-xl uppercase tracking-[0.15em] shadow-lg shadow-blue-100 active:scale-95 transition-all outline-none"
-                        >
-                          Manage
-                        </button>
-                      </div>
+                      <div className="flex flex-col gap-3 pt-2">
+                         <div className="flex flex-wrap gap-2">
+                           {job.departments.map((dept) => {
+                             const isPending = (dept.issuedWeight || 0) < parseFloat(dept.plannedWeight);
+                             if (!isPending) return null;
+                             return (
+                               <button
+                                 key={dept.id}
+                                 onClick={() => handleIssueGoldDirectly({ ...dept, jobId: job.jobId, jobMetalType: job.metalType })}
+                                 className="flex-1 py-1.5 bg-orange-500 text-white text-[11px] font-black rounded-lg uppercase tracking-wider shadow-sm text-center"
+                               >
+                                 Issue {dept.dept}
+                               </button>
+                             );
+                           })}
+                         </div>
+                       </div>
                     </div>
                   );
                 })
@@ -789,7 +849,18 @@ export const DepartmentIssue = () => {
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div className="space-y-1.5">
-                      <label className="text-[12px] font-normal text-gray-500 uppercase px-1">Issue Weight (g) *</label>
+                      <div className="flex justify-between items-center px-1">
+                        <label className="text-[12px] font-normal text-gray-500 uppercase">Issue Weight (g) *</label>
+                        {selectedDeptAllocationId && (() => {
+                          const job = jobs.find(j => j.jobId === selectedJobId);
+                          const dept = job?.departments.find(d => d.id === selectedDeptAllocationId);
+                          if (dept) {
+                            const remaining = parseFloat(dept.plannedWeight || '0') - (dept.issuedWeight || 0);
+                            return <span className="text-[11px] font-bold text-orange-500 uppercase tracking-tighter">Max Bal: {remaining.toFixed(2)}g</span>;
+                          }
+                          return null;
+                        })()}
+                      </div>
                       <input
                         type="number"
                         name="goldIssued"
@@ -883,134 +954,6 @@ export const DepartmentIssue = () => {
         </div>
       )}
 
-      {/* Job Breakdown View (New Page Interface from Image) */}
-      {showBreakdownView && liveJobForBreakdown && (
-        <div className="absolute inset-0 z-[60] flex flex-col bg-white animate-in fade-in slide-in-from-right duration-300 ring-1 ring-gray-200">
-          {/* Top Navigation Bar */}
-          <div className="px-4 py-2.5 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between bg-white shrink-0 gap-3">
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => setShowBreakdownView(false)}
-                className="p-1.5 hover:bg-gray-100 rounded-md transition-all"
-              >
-                <ChevronRight className="w-4 h-4 text-gray-400 rotate-180" />
-              </button>
-              <div>
-                <h2 className="text-base font-black text-gray-900 uppercase">Processing Ledger</h2>
-              </div>
-            </div>
-            <div className="flex items-center gap-3">
-              <div className="px-3 py-1.5 bg-orange-50 border border-orange-100 rounded-lg flex items-center gap-3">
-                <div className="flex flex-col">
-                  <span className="text-[12px] font-bold text-orange-400 uppercase tracking-widest">ID</span>
-                  <span className="text-[12px] font-bold text-orange-700">{liveJobForBreakdown.orderNo}</span>
-                </div>
-                <div className="w-px h-5 bg-orange-200" />
-                <div className="flex flex-col">
-                  <span className="text-[12px] font-bold text-orange-400 uppercase tracking-widest">Weight</span>
-                  <span className="text-[12px] font-bold text-orange-700">{liveJobForBreakdown.totalWeight}g</span>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowBreakdownView(false)}
-                className="p-1.5 bg-gray-100 text-gray-500 rounded-md hover:bg-gray-200 transition-all shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* List Content - Compact Cards */}
-          <div className="flex-1 overflow-y-auto bg-gray-50/50 p-4 space-y-2 custom-scrollbar">
-            {liveJobForBreakdown.departments.map((dept: any) => (
-              <div
-                key={dept.id}
-                className="bg-white rounded-lg border border-gray-100 shadow-xs hover:shadow-sm transition-all p-3 flex flex-col sm:flex-row sm:items-center gap-4 group"
-              >
-                {/* 1. Meta Info */}
-                <div className="flex flex-col w-24 shrink-0 px-2 border-r border-gray-50">
-                  <span className="text-[12px] font-bold text-gray-900 tracking-tight">{formatDate(liveJobForBreakdown.createdAt)}</span>
-                  <span className="text-[12px] font-bold text-gray-400 uppercase">{formatTime(liveJobForBreakdown.createdAt)}</span>
-                </div>
-
-                {/* 2. Dept & Metal Pill */}
-                <div className="flex items-center gap-2 w-44">
-                  <span className="px-2 py-0.5 bg-blue-50 text-blue-600 text-[13px] font-bold rounded-md uppercase border border-blue-100/50">
-                    {dept.dept}
-                  </span>
-                  <span className="px-2 py-0.5 bg-yellow-50 text-amber-700 text-[12px] font-bold rounded-md border border-yellow-100/50 uppercase">
-                    {liveJobForBreakdown.metalType}
-                  </span>
-                </div>
-
-                {/* 3. Weight Section */}
-                <div className="flex-1 flex flex-col items-center">
-                  <span className={`text-base font-black ${dept.status === 'Pending' ? 'text-gray-400' : 'text-blue-600'}`}>
-                    {dept.status === 'Pending' ? parseFloat(dept.plannedWeight).toFixed(2) : dept.issuedWeight.toFixed(2)}<span className="text-[12px] ml-0.5">g</span>
-                  </span>
-                  <span className="text-[12px] font-bold text-gray-300 uppercase tracking-widest leading-none">
-                    {dept.status === 'Pending' ? 'Planned Target' : 'Actually Issued'}
-                  </span>
-                </div>
-
-                {/* 4. Karigar Info */}
-                <div className="flex-1">
-                  {dept.status === 'Pending' ? (
-                    <span className="text-[12px] italic font-bold text-gray-300 uppercase tracking-widest">Not yet assigned</span>
-                  ) : (
-                    <div className="flex items-center gap-2">
-                      <div className="w-6 h-6 bg-gray-50 rounded-md flex items-center justify-center">
-                        <User className="w-3 h-3 text-gray-400" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-[13px] font-bold text-gray-700 truncate">{dept.karigarAssigned}</p>
-                        <p className="text-[12px] font-bold text-gray-400 uppercase">Verified</p>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* 5. Action Section */}
-                <div className="sm:w-36 shrink-0 flex justify-end">
-                  {dept.status === 'Pending' ? (
-                    <button
-                      onClick={() => {
-                        setSelectedJobId(liveJobForBreakdown.jobId);
-                        handleIssueGoldDirectly({
-                          ...dept,
-                          jobId: liveJobForBreakdown.jobId,
-                          jobMetalType: liveJobForBreakdown.metalType
-                        });
-                      }}
-                      className="px-4 py-1.5 bg-orange-500 text-white text-[13px] font-bold rounded-md uppercase tracking-widest shadow-sm hover:bg-orange-600 active:scale-95 transition-all w-full text-center"
-                    >
-                      Issue Gold
-                    </button>
-                  ) : (
-                    <div className="flex items-center gap-1.5 px-3 py-1 bg-green-50 text-green-600 text-[12px] font-bold rounded-md border border-green-100 uppercase tracking-widest w-full justify-center">
-                      <CheckCircle className="w-3 h-3" />
-                      Issued
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Ledger Footer Area */}
-          <div className="px-4 py-3 bg-white border-t border-gray-100 flex items-center justify-between shrink-0">
-            <div className="text-[12px] text-gray-400 font-bold uppercase tracking-widest italic">
-              Job Summary Ledger | Record Count: {liveJobForBreakdown.departments.length}
-            </div>
-            <button
-              onClick={() => setShowBreakdownView(false)}
-              className="px-6 py-1.5 bg-gray-900 text-white rounded-md text-[12px] font-bold uppercase tracking-widest shadow-sm hover:bg-gray-800 transition-all active:scale-95"
-            >
-              Exit Review
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

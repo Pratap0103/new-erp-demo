@@ -13,7 +13,9 @@ import {
   Layers,
   Clock,
   ArrowRight,
-  Filter
+  Filter,
+  AlertTriangle,
+  AlertCircle
 } from "lucide-react";
 import {
   useApp,
@@ -34,6 +36,8 @@ export const JobCreation = () => {
     customer: "",
     totalWeight: "",
     metalType: "22K",
+    karigarName: "",
+    category: "",
   });
 
   const [departments, setDepartments] = useState<
@@ -41,9 +45,9 @@ export const JobCreation = () => {
   >([
     {
       id: "1",
-      dept: "",
+      dept: "Die",
       plannedWeight: "",
-      allowedWastage: "",
+      allowedWastage: "0.5",
       status: "Pending",
     },
   ]);
@@ -52,14 +56,21 @@ export const JobCreation = () => {
   const [showSuccess, setShowSuccess] = useState(false);
   const [showAllocationModal, setShowAllocationModal] = useState(false);
   const [selectedJob, setSelectedJob] = useState<Job | null>(null);
-
   const handleChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>,
   ) => {
-    setFormData({
-      ...formData,
-      [e.target.name]: e.target.value,
-    });
+    const { name, value } = e.target;
+    setFormData(prev => ({
+      ...prev,
+      [name]: value,
+    }));
+
+    // If totalWeight is changed, automatically update the planned weight of the first department
+    if (name === "totalWeight" && departments.length === 1) {
+      setDepartments(prevDepts => [
+        { ...prevDepts[0], plannedWeight: value }
+      ]);
+    }
   };
 
   const handleDepartmentChange = (
@@ -84,6 +95,29 @@ export const JobCreation = () => {
           `⚠️ Warning: Total Planned Weight (${newTotalPlannedWeight.toFixed(2)}g) cannot exceed Total Weight (${totalWeight.toFixed(2)}g)!\n\nRemaining available weight: ${(totalWeight - otherDeptsTotalWeight).toFixed(2)}g`
         );
         return; // Don't update the field
+      }
+    }
+
+    if (field === "dept") {
+      const isStockDept = ["Taar", "Chain", "KDM"].includes(value);
+      const isOrderDept = value === "Die";
+
+      if (isStockDept) {
+        setFormData(prev => ({
+          ...prev,
+          orderNo: "STOCK-BASED",
+          customer: "Internal Stock"
+        }));
+        // Pre-fill planned weight and reset wastage for stock
+        setDepartments(prev => prev.map(d =>
+          d.id === id ? { ...d, plannedWeight: formData.totalWeight, allowedWastage: "0" } : d
+        ));
+      } else if (isOrderDept) {
+        setFormData(prev => ({
+          ...prev,
+          orderNo: prev.orderNo === "STOCK-BASED" ? "" : prev.orderNo,
+          customer: prev.customer === "Internal Stock" ? "" : prev.customer
+        }));
       }
     }
 
@@ -134,11 +168,15 @@ export const JobCreation = () => {
     const serialNo = `JN-${String(serialCount).padStart(3, '0')}`;
     const now = new Date();
 
+    const isStockPlan = departments.some(d => ["Taar", "Chain", "KDM"].includes(d.dept));
+
     const newJob: Job = {
       jobId: `JOB-${Date.now()}`,
-      orderNo: formData.orderNo,
-      designCode: formData.designCode,
-      customer: formData.customer,
+      orderNo: isStockPlan ? "STOCK-BASED" : formData.orderNo,
+      designCode: isStockPlan && !formData.designCode ? "REPLENISHMENT" : formData.designCode,
+      customer: isStockPlan ? "Internal Stock" : formData.customer,
+      karigarName: formData.karigarName,
+      category: formData.category,
       totalWeight: formData.totalWeight,
       metalType: formData.metalType,
       departments: departments,
@@ -160,18 +198,92 @@ export const JobCreation = () => {
         customer: "",
         totalWeight: "",
         metalType: "22K",
+        karigarName: "",
+        category: "",
       });
       setDepartments([
         {
           id: "1",
-          dept: "",
+          dept: "Die",
           plannedWeight: "",
-          allowedWastage: "",
+          allowedWastage: "0.5",
           status: "Pending",
         },
       ]);
       setJobId("");
     }, 2000);
+  };
+
+  // ─── Calculate Low Stock Alerts for KDM, TAAR, CHAIN ───────────────────────
+  const lowStockAlerts = useMemo(() => {
+    const deptNames = ["Taar", "Chain", "KDM"];
+    const alerts: { dept: string; available: number }[] = [];
+
+    deptNames.forEach((deptName) => {
+      const completedDepts = jobs.flatMap((job) =>
+        job.departments.filter(
+          (d) => d.dept === deptName && d.status === "Completed"
+        )
+      );
+
+      const issuedDepts = jobs.flatMap((job) =>
+        job.departments.filter(
+          (d) => d.dept === deptName && d.status === "Issued"
+        )
+      );
+
+      const returnedWeight = completedDepts.reduce((sum, d) => sum + (d.returnedWeight || 0), 0);
+      const issuedWeight = issuedDepts.reduce((sum, d) => sum + (d.issuedWeight || 0), 0);
+      const available = returnedWeight - issuedWeight;
+
+      if (available < 100) {
+        alerts.push({ dept: deptName, available });
+      }
+    });
+
+    return alerts;
+  }, [jobs]);
+
+  const handleLowStockAction = (deptName: string) => {
+    setFormData({
+      ...formData,
+      orderNo: "STOCK-BASED",
+      customer: "Internal Stock",
+      designCode: "",
+      totalWeight: "100" // Default for low stock alert
+    });
+    setDepartments([
+      {
+        id: "1",
+        dept: deptName,
+        plannedWeight: "100",
+        allowedWastage: "0",
+        status: "Pending",
+      },
+    ]);
+    setShowModal(true);
+  };
+
+  const handleNewProductionPlan = () => {
+    setFormData({
+      orderNo: "",
+      designCode: "",
+      customer: "",
+      totalWeight: "",
+      metalType: "22K",
+      karigarName: "",
+      category: "",
+    });
+    setDepartments([
+      {
+        id: "1",
+        dept: "Die",
+        plannedWeight: "",
+        allowedWastage: "0.5",
+        status: "Pending",
+      },
+    ]);
+    setShowModal(true);
   };
 
   const filteredJobs = useMemo(() => {
@@ -198,13 +310,31 @@ export const JobCreation = () => {
 
   return (
     <div className="flex flex-col gap-4 h-[calc(100vh-57px-28px-2rem)] md:h-[calc(100vh-57px-28px-3rem)]">
-      {/* Header Section */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-2xl font-bold text-gray-900 tracking-tight">Production Planning</h2>
-          <p className="text-base text-gray-500 font-medium">Create and track production planning</p>
+      {/* Low Stock Alerts */}
+      {lowStockAlerts.length > 0 && (
+        <div className="flex flex-wrap gap-3">
+          {lowStockAlerts.map(alert => (
+            <div key={alert.dept} className="flex-1 min-w-[300px] flex items-center justify-between bg-white border-2 border-red-100 rounded-2xl p-4 shadow-sm animate-pulse-subtle">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-red-50 rounded-xl flex items-center justify-center">
+                  <AlertTriangle className="w-5 h-5 text-red-500" />
+                </div>
+                <div>
+                  <h4 className="font-bold text-gray-900 text-sm">Low Stock: {alert.dept}</h4>
+                  <p className="text-xs text-red-600 font-semibold">Available: {alert.available.toFixed(3)}g (Threshold: 100g)</p>
+                </div>
+              </div>
+              <button
+                onClick={() => handleLowStockAction(alert.dept)}
+                className="px-3 py-1.5 bg-red-500 hover:bg-red-600 text-white text-[12px] font-bold rounded-lg transition-colors flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Plan Stock
+              </button>
+            </div>
+          ))}
         </div>
-      </div>
+      )}
 
       {/* Success Overlay */}
       {showSuccess && (
@@ -264,7 +394,7 @@ export const JobCreation = () => {
           </select>
 
           <button
-            onClick={() => setShowModal(true)}
+            onClick={handleNewProductionPlan}
             className="ml-auto shrink-0 flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-amber-500 to-yellow-600 text-white rounded-lg text-[13px] font-bold shadow shadow-amber-400/30 hover:shadow-lg transition-all"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -352,10 +482,14 @@ export const JobCreation = () => {
                           setSelectedJob(job);
                           setShowAllocationModal(true);
                         }}
-                        className="flex items-center justify-center gap-1 bg-amber-50/50 rounded-lg py-1 px-2 border border-amber-100/50 w-fit mx-auto hover:bg-amber-100/80 transition-all cursor-pointer group/alloc"
+                        className="flex items-center justify-center gap-1.5 bg-amber-50/50 rounded-lg py-1.5 px-3 border border-amber-100/50 w-fit mx-auto hover:bg-amber-100/80 transition-all cursor-pointer group/alloc shadow-sm"
                       >
-                        <Layers className="w-3 h-3 text-amber-500 group-hover/alloc:scale-110 transition-transform" />
-                        <span className="text-amber-700 text-[12px]">{job.departments.length} Depts</span>
+                        <Layers className="w-3.5 h-3.5 text-amber-500 group-hover/alloc:scale-110 transition-transform" />
+                        <span className="text-amber-700 text-[12px] font-bold uppercase tracking-tight truncate max-w-[120px]">
+                          {job.departments.length > 0
+                            ? job.departments.map((d) => d.dept).join(", ")
+                            : "No Depts"}
+                        </span>
                       </button>
                     </td>
                     <td className="px-4 py-4 text-center">
@@ -380,14 +514,14 @@ export const JobCreation = () => {
           <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={() => setShowModal(false)} />
           <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden border border-gray-100 transition-all">
             {/* Modal Header */}
-            <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 bg-white shrink-0 z-20">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 bg-gradient-to-br from-amber-500 to-yellow-600 rounded-xl flex items-center justify-center shadow">
+            <div className="flex items-center justify-between px-5 py-2.5 border-b border-gray-100 bg-white shrink-0 z-20">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 bg-gradient-to-br from-amber-500 to-yellow-600 rounded-xl flex items-center justify-center shadow">
                   <Plus className="w-5 h-5 text-white" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-gray-900">Create Production Planning</h3>
-                  <p className="text-base text-gray-500">Allocate orders to production departments</p>
+                  <h3 className="font-bold text-gray-900 text-[15px]">Create Production Planning</h3>
+                  <p className="text-[12px] text-gray-500">Allocate orders to production departments</p>
                 </div>
               </div>
               <button
@@ -399,37 +533,38 @@ export const JobCreation = () => {
             </div>
 
             {/* Modal Body & Footer Wrapper */}
-            <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0" autoComplete="off">
-              {/* Scrollable Content Area */}
-              <div className="flex-1 overflow-y-auto p-6 space-y-6 custom-scrollbar">
+            <form onSubmit={handleSubmit} className="flex flex-col" autoComplete="off">
+              {/* Content Area - No Scroll */}
+              <div className="p-4 space-y-2.5">
 
                 {/* Basic Details Section */}
-                <div className="space-y-4">
-                  <div className="flex items-center gap-2 mb-1">
-                    <FileText className="w-4 h-4 text-amber-500" />
-                    <h4 className="text-base font-bold text-gray-700 uppercase tracking-wider">Job Details</h4>
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <FileText className="w-3.5 h-3.5 text-amber-500" />
+                    <h4 className="text-[11px] font-bold text-gray-700 uppercase tracking-widest">Job Details</h4>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-2.5 gap-y-2">
                     <div>
-                      <label className="block text-base font-bold text-gray-500 uppercase mb-1.5 px-1">Order No *</label>
+                      <label className="block text-[12px] font-semibold text-gray-600 mb-0.5 px-1">Order No *</label>
                       <input
                         type="text"
                         name="orderNo"
                         value={formData.orderNo}
                         onChange={handleChange}
                         required
-                        placeholder="ORD-XXXX"
-                        className="w-full px-4 py-2.5 text-base border border-gray-300 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none font-medium shadow-sm transition-all"
+                        disabled={departments.some(d => ["Taar", "Chain", "KDM"].includes(d.dept))}
+                        placeholder={departments.some(d => ["Taar", "Chain", "KDM"].includes(d.dept)) ? "STOCK-BASED" : "ORD-XXXX"}
+                        className="w-full px-2.5 py-1.5 text-[13px] border border-gray-300 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none font-medium shadow-sm transition-all disabled:bg-gray-100 disabled:text-gray-500"
                       />
                     </div>
                     <div>
-                      <label className="block text-base font-bold text-gray-500 uppercase mb-1.5 px-1">Melting Type *</label>
+                      <label className="block text-[12px] font-semibold text-gray-600 mb-0.5 px-1">Melting Type *</label>
                       <select
                         name="metalType"
                         value={formData.metalType}
                         onChange={handleChange}
                         required
-                        className="w-full px-4 py-2.5 text-base border border-gray-300 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none bg-white font-medium shadow-sm transition-all"
+                        className="w-full px-2.5 py-1.5 text-[13px] border border-gray-300 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none bg-white font-medium shadow-sm transition-all"
                       >
                         <option value="22K">22K (91.80% purity)</option>
                         <option value="20K">20K (83.50% purity)</option>
@@ -437,18 +572,46 @@ export const JobCreation = () => {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-base font-bold text-gray-500 uppercase mb-1.5 px-1">Design Code</label>
+                      <label className="block text-[12px] font-semibold text-gray-600 mb-0.5 px-1">Category</label>
+                      <select
+                        name="category"
+                        value={formData.category}
+                        onChange={handleChange}
+                        className="w-full px-2.5 py-1.5 text-[13px] border border-gray-300 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none bg-white font-medium shadow-sm transition-all"
+                      >
+                        <option value="">Select Category</option>
+                        <option value="Ring">Ring</option>
+                        <option value="Chain">Chain</option>
+                        <option value="Bangles">Bangles</option>
+                        <option value="Necklace">Necklace</option>
+                        <option value="Earrings">Earrings</option>
+                        <option value="Other">Other</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[12px] font-semibold text-gray-600 mb-0.5 px-1">Design Code</label>
                       <input
                         type="text"
                         name="designCode"
                         value={formData.designCode}
                         onChange={handleChange}
                         placeholder="DES-XXXX"
-                        className="w-full px-4 py-2.5 text-base border border-gray-300 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none font-medium shadow-sm transition-all"
+                        className="w-full px-2.5 py-1.5 text-[13px] border border-gray-300 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none font-medium shadow-sm transition-all"
                       />
                     </div>
                     <div>
-                      <label className="block text-base font-bold text-gray-500 uppercase mb-1.5 px-1">Total Weight (g) *</label>
+                      <label className="block text-[12px] font-semibold text-gray-600 mb-0.5 px-1">Karigar Name</label>
+                      <input
+                        type="text"
+                        name="karigarName"
+                        value={formData.karigarName}
+                        onChange={handleChange}
+                        placeholder="Karigar Name"
+                        className="w-full px-2.5 py-1.5 text-[13px] border border-gray-300 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none font-medium shadow-sm transition-all"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[12px] font-semibold text-gray-600 mb-0.5 px-1">Total Weight (g) *</label>
                       <input
                         type="number"
                         name="totalWeight"
@@ -457,65 +620,67 @@ export const JobCreation = () => {
                         required
                         step="0.001"
                         placeholder="0.000"
-                        className="w-full px-4 py-2.5 text-base border border-gray-300 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none font-medium shadow-sm transition-all"
+                        className="w-full px-2.5 py-1.5 text-[13px] border border-gray-300 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none font-medium shadow-sm transition-all"
                       />
                     </div>
-                    <div className="col-span-2">
-                      <label className="block text-base font-bold text-gray-500 uppercase mb-1.5 px-1">Customer</label>
-                      <input
-                        type="text"
-                        name="customer"
-                        value={formData.customer}
-                        onChange={handleChange}
-                        placeholder="Customer name"
-                        className="w-full px-4 py-2.5 text-base border border-gray-300 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none font-medium shadow-sm transition-all"
-                      />
-                    </div>
+                    {!departments.some(d => ["Taar", "Chain", "KDM"].includes(d.dept)) && (
+                      <div className="col-span-1 lg:col-span-3">
+                        <label className="block text-[12px] font-semibold text-gray-600 mb-0.5 px-1">Customer</label>
+                        <input
+                          type="text"
+                          name="customer"
+                          value={formData.customer}
+                          onChange={handleChange}
+                          placeholder="Customer name"
+                          className="w-full px-2.5 py-1.5 text-[13px] border border-gray-300 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none font-medium shadow-sm transition-all"
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
 
                 {/* Department Allocation Section */}
-                <div className="space-y-4 pt-4 border-t border-gray-100">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Layers className="w-4 h-4 text-amber-500" />
-                      <h4 className="text-base font-bold text-gray-700 uppercase tracking-wider">Department Allocation</h4>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={addDepartment}
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg hover:bg-amber-100 transition-all text-[12px] font-bold uppercase tracking-wider"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add Dept
-                    </button>
+                <div className="space-y-2 pt-2 border-t border-gray-100">
+                  <div className="flex items-center gap-2">
+                    <Layers className="w-3.5 h-3.5 text-amber-500" />
+                    <h4 className="text-[11px] font-bold text-gray-700 uppercase tracking-widest">Allocation</h4>
                   </div>
 
-                  <div className="space-y-3">
+                  <div className="space-y-2">
                     {departments.map((dept, index) => (
                       <div
                         key={dept.id}
-                        className="p-4 bg-gray-50/50 rounded-2xl border border-gray-200 relative group"
+                        className="p-2.5 bg-gray-50/50 rounded-xl border border-gray-200 relative group transition-all"
                       >
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           <div>
-                            <label className="block text-[12px] font-bold text-gray-500 uppercase mb-1.5 px-1">Dept *</label>
+                            <label className="block text-[11px] font-semibold text-gray-500 uppercase mb-1 px-0.5 tracking-tight">Dept *</label>
                             <select
                               value={dept.dept}
                               onChange={(e) => handleDepartmentChange(dept.id, "dept", e.target.value)}
                               required
-                              className="w-full px-3 py-2 text-base border border-gray-200 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none bg-white font-bold"
+                              disabled={dept.dept !== ""}
+                              className="w-full px-2.5 py-1.5 text-[13px] border border-gray-200 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none bg-white font-bold disabled:bg-gray-50 disabled:text-gray-900 appearance-none shadow-sm"
                             >
                               <option value="">Select</option>
-                              <option value="Die">Die</option>
-                              <option value="Taar">Taar</option>
-                              <option value="Chain">Chain</option>
-                              <option value="KDM">KDM</option>
-                              <option value="Direct Karigar">Direct Karigar</option>
+                              {/* If any row is already Die, only Allow Die. If any row is Stock Dept, only allow Stock Depts */}
+                              {(!departments.some(d => d.id !== dept.id && ["Taar", "Chain", "KDM"].includes(d.dept))) && (
+                                <option value="Die">Die</option>
+                              )}
+                              {(!departments.some(d => d.id !== dept.id && d.dept === "Die")) && (
+                                <>
+                                  <option value="Taar">Taar</option>
+                                  <option value="Chain">Chain</option>
+                                  <option value="KDM">KDM</option>
+                                </>
+                              )}
+                              {!departments.some(d => d.dept !== "" && d.dept !== "Direct Karigar") && (
+                                <option value="Direct Karigar">Direct Karigar</option>
+                              )}
                             </select>
                           </div>
                           <div>
-                            <label className="block text-[12px] font-bold text-gray-500 uppercase mb-1.5 px-1">Planned (g) *</label>
+                            <label className="block text-[11px] font-semibold text-gray-500 uppercase mb-1 px-0.5 tracking-tight">Planned (g) *</label>
                             <input
                               type="number"
                               value={dept.plannedWeight}
@@ -523,11 +688,11 @@ export const JobCreation = () => {
                               required
                               step="0.001"
                               placeholder="0.000"
-                              className="w-full px-3 py-2 text-base border border-gray-200 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none font-bold"
+                              className="w-full px-2.5 py-1.5 text-[13px] border border-gray-200 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none font-bold shadow-sm"
                             />
                           </div>
                           <div>
-                            <label className="block text-[12px] font-bold text-gray-500 uppercase mb-1.5 px-1">Wastage % *</label>
+                            <label className="block text-[11px] font-semibold text-gray-500 uppercase mb-1 px-0.5 tracking-tight">Wastage % *</label>
                             <div className="flex items-center gap-2">
                               <input
                                 type="number"
@@ -536,17 +701,8 @@ export const JobCreation = () => {
                                 required
                                 step="0.1"
                                 placeholder="0.0"
-                                className="w-full px-3 py-2 text-base border border-gray-200 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none font-bold"
+                                className="w-full px-2.5 py-1.5 text-[13px] border border-gray-200 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none font-bold shadow-sm"
                               />
-                              {departments.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => removeDepartment(dept.id)}
-                                  className="p-2 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              )}
                             </div>
                           </div>
                         </div>
@@ -556,19 +712,19 @@ export const JobCreation = () => {
                 </div>
 
                 {/* Summary Section */}
-                <div className="bg-amber-600 rounded-2xl p-5 text-white shadow-lg overflow-hidden relative group">
+                <div className="bg-amber-600 rounded-xl p-4 text-white shadow-lg overflow-hidden relative group">
                   <div className="absolute right-0 top-0 opacity-10 scale-150 rotate-12 transition-transform duration-700 group-hover:rotate-45">
-                    <Target className="w-24 h-24" />
+                    <Target className="w-16 h-16" />
                   </div>
                   <div className="flex items-center justify-between relative z-10">
                     <div>
-                      <p className="text-[12px] opacity-70 font-bold uppercase tracking-widest mb-1">Total Allocation Summary</p>
-                      <h4 className="text-2xl font-black">{totalPlannedWeight.toFixed(3)}<span className="text-base ml-1 opacity-70">g</span></h4>
+                      <p className="text-[10px] opacity-70 font-bold uppercase tracking-widest mb-0.5">Total Allocation</p>
+                      <h4 className="text-lg font-black">{totalPlannedWeight.toFixed(3)}<span className="text-[12px] ml-1 opacity-70">g</span></h4>
                     </div>
                     <div className="text-right">
-                      <p className="text-[12px] opacity-70 font-bold uppercase tracking-widest mb-1">Total Weight</p>
+                      <p className="text-[10px] opacity-70 font-bold uppercase tracking-widest mb-0.5">Total Weight</p>
                       <div className="flex items-center gap-2 justify-end">
-                        <span className={`text-base font-black px-2 py-0.5 rounded-full ${Math.abs(totalPlannedWeight - parseFloat(formData.totalWeight || '0')) < 0.001 ? 'bg-white/20' : 'bg-red-500/30 border border-red-500/50'}`}>
+                        <span className={`text-[13px] font-black px-2 py-0.5 rounded-full ${Math.abs(totalPlannedWeight - parseFloat(formData.totalWeight || '0')) < 0.001 ? 'bg-white/20' : 'bg-red-500/30 border border-red-500/50'}`}>
                           {formData.totalWeight || '0.000'}g
                         </span>
                       </div>
@@ -578,17 +734,17 @@ export const JobCreation = () => {
               </div>
 
               {/* Action Buttons - Fixed at Bottom */}
-              <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex gap-4 shrink-0 transition-all">
+              <div className="px-4 py-2 bg-gray-50 border-t border-gray-100 flex gap-3 shrink-0">
                 <button
                   type="button"
                   onClick={() => setShowModal(false)}
-                  className="flex-1 py-3.5 px-4 border border-gray-300 text-gray-700 rounded-xl text-base font-bold hover:bg-white hover:shadow-sm active:scale-[0.98] transition-all"
+                  className="flex-1 py-1.5 px-4 border border-gray-300 text-gray-700 rounded-lg text-[13px] font-bold hover:bg-white hover:shadow-sm active:scale-[0.98] transition-all"
                 >
                   Discard
                 </button>
                 <button
                   type="submit"
-                  className="flex-[2] py-3.5 px-4 bg-gradient-to-r from-amber-500 to-yellow-600 text-white rounded-xl text-base font-bold shadow-lg shadow-amber-500/30 hover:shadow-amber-500/40 active:scale-[0.98] transition-all flex items-center justify-center gap-2"
+                  className="flex-[2] py-1.5 px-4 bg-gradient-to-r from-amber-500 to-yellow-600 text-white rounded-lg text-[13px] font-bold shadow-lg shadow-amber-500/30 hover:shadow-amber-500/40 active:scale-[0.98] transition-all flex items-center justify-center gap-2"
                 >
                   Save Production Planning
                 </button>

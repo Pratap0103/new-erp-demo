@@ -9,12 +9,22 @@ interface User {
   role: UserRole;
 }
 
+export interface IssueRecord {
+  id: string;
+  issueDate: Date;
+  issuedWeight: number;
+  karigarAssigned: string;
+  authorizedBy: string;
+  meltingType: string;
+}
+
 export interface DepartmentAllocation {
   id: string;
   dept: string;
   plannedWeight: string;
   allowedWastage: string;
   issuedWeight?: number;
+  issueHistory?: IssueRecord[];
   returnedWeight?: number;
   status?: "Pending" | "Issued" | "Returned" | "Completed";
   karigarAssigned?: string;
@@ -40,6 +50,8 @@ export interface Job {
   orderNo: string;
   designCode: string;
   customer: string;
+  karigarName?: string;
+  category?: string;
   totalWeight: string;
   metalType: string;
   departments: DepartmentAllocation[];
@@ -108,7 +120,7 @@ interface StockData {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 // Version for localStorage data - increment this to force a reset
-const STORAGE_VERSION = "3.1"; // Bumped for ConversionEntry interface change
+const STORAGE_VERSION = "3.3"; // Forces reset to clear dummy/stale data
 
 export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
